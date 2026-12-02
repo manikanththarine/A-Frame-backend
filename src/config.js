@@ -27,7 +27,8 @@ export const config = {
   devShowOtp: env('DEV_SHOW_OTP', mailConfigured ? 'false' : 'true').toLowerCase() === 'true' && !mailConfigured,
   spile: { email: env('SPILE_EMAIL'), password: env('SPILE_PASSWORD') },
   devTestToken: env('DEV_TEST_TOKEN', 'true').toLowerCase() === 'true',
-  corsOrigins: env('CORS_ORIGINS', 'https://spileplus-frame.vercel.app,http://localhost:5173,http://127.0.0.1:5173').split(',').map((s) => s.trim()).filter(Boolean),
+  // The production frontend and local Vite dev server are always allowed; CORS_ORIGINS adds more ('*' = any).
+  corsOrigins: [...new Set(['https://spileplus-frame.vercel.app', 'http://localhost:5173', 'http://127.0.0.1:5173', ...env('CORS_ORIGINS').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean)])],
   pythonBin: env('PYTHON_BIN', 'python'),
   enginePath: path.resolve(env('ENGINE_PATH', path.join(root, '..', 'AframePrePostEngine 7.py'))),
   defaultExcel: path.resolve(env('DEFAULT_EXCEL', path.join(root, '..', 'HAP_1.3.5_US&CANADA 1.xlsx'))),
