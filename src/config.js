@@ -13,7 +13,7 @@ const mailConfigured = Boolean(appEnv.msGraph.tenantId && appEnv.msGraph.clientI
 
 export const config = {
   root,
-  port: appEnv.port,
+  port: appEnv.port, 
   mongoUri: appEnv.mongoUri,
   jwtSecret: appEnv.jwt.accessSecret,
   mailConfigured,
