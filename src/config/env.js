@@ -7,7 +7,7 @@ export const port = Number(process.env.PORT) || 8000;
 // so every environment writes to one explicit, named database instead of
 // whatever Mongo defaults to when a connection string omits one.
 export const mongoUri = process.env.A_FRAME_MONGODB_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/aframe";
-export const clientUrl = process.env.CLIENT_URL || "https://www.structurology.com";
+export const clientUrl = process.env.CLIENT_URL || "https://spileplus-frame.vercel.app";
 // Dev-only convenience switch (see app.js CORS setup) - flips CORS from
 // "localhost only" to also accepting the frontend over the home LAN (e.g.
 // a phone hitting http://192.168.x.x:3000). Defaults off; only ever
