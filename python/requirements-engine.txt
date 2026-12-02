@@ -1,0 +1,8 @@
+# Needed to run analysis / fetch / report (the engine imports these).
+# trace_reconstructor.py and risa_writer.py must also sit next to "AframePrePostEngine 7.py".
+pandas
+openpyxl
+numpy
+matplotlib
+requests
+boto3
