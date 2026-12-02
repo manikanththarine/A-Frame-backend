@@ -14,7 +14,7 @@ const mailConfigured = Boolean(appEnv.msGraph.tenantId && appEnv.msGraph.clientI
 export const config = {
   root,
   port: appEnv.port,
-  mongoUri: appEnv.mongoUri,
+  mongoUri: appEnv.A_FRAME_MONGODB_URI,
   jwtSecret: appEnv.jwt.accessSecret,
   mailConfigured,
   jwtTtlHours: Number(env('JWT_TTL_HOURS', '12')),
