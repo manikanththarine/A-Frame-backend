@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 // Connection settings (port, Mongo, JWT, Microsoft Graph mail) live in ./config/env.js;
@@ -26,12 +27,13 @@ export const config = {
   devShowOtp: env('DEV_SHOW_OTP', mailConfigured ? 'false' : 'true').toLowerCase() === 'true' && !mailConfigured,
   spile: { email: env('SPILE_EMAIL'), password: env('SPILE_PASSWORD') },
   devTestToken: env('DEV_TEST_TOKEN', 'true').toLowerCase() === 'true',
-  corsOrigins: env('CORS_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173').split(',').map((s) => s.trim()).filter(Boolean),
+  corsOrigins: env('CORS_ORIGINS', '*').split(',').map((s) => s.trim()).filter(Boolean),
   pythonBin: env('PYTHON_BIN', 'python'),
   enginePath: path.resolve(env('ENGINE_PATH', path.join(root, '..', 'AframePrePostEngine 7.py'))),
   defaultExcel: path.resolve(env('DEFAULT_EXCEL', path.join(root, '..', 'HAP_1.3.5_US&CANADA 1.xlsx'))),
-  workspace: path.resolve(env('WORKSPACE', path.join(root, 'workspace'))),
+  // Vercel's filesystem is read-only except /tmp (which is ephemeral).
+  workspace: path.resolve(env('WORKSPACE', process.env.VERCEL ? path.join(os.tmpdir(), 'aframe-workspace') : path.join(root, 'workspace'))),
   maxUploadMb: Number(env('MAX_UPLOAD_MB', '25')),
 }
 
-fs.mkdirSync(path.join(config.workspace, 'uploads'), { recursive: true })
+try { fs.mkdirSync(path.join(config.workspace, 'uploads'), { recursive: true }) } catch (e) { console.error('Could not create workspace:', e.message) }

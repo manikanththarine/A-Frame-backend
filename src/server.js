@@ -15,7 +15,8 @@ import { Job, Upload } from './models.js'
 import { spileLogin, testToken } from './spile.js'
 
 const app = express()
-app.use(cors({ origin: config.corsOrigins }))
+// '*' (the default) allows any origin; otherwise CORS_ORIGINS is a comma-separated allow-list.
+app.use(cors({ origin: config.corsOrigins.includes('*') ? true : config.corsOrigins }))
 app.use(express.json({ limit: '100kb' }))
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 5 } })
@@ -31,7 +32,14 @@ function options(o = {}) {
   }
 }
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, db: mongoose.connection.readyState === 1 }))
+// Serverless: connect lazily per request (connectDB caches the connection across warm invocations).
+if (process.env.VERCEL) {
+  app.use(async (_req, _res, next) => {
+    try { await connectDB(); next() } catch (e) { console.error('MongoDB:', e.message); next(new HttpError(503, 'Database unavailable.')) }
+  })
+}
+
+app.get('/api/health',(_req, res) => res.json({ ok: true, db: mongoose.connection.readyState === 1 }))
 app.use('/api/auth', auth)
 app.use('/api', requireUser) // everything below needs a signed-in user
 
@@ -177,9 +185,13 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ detail: status === 500 ? 'Server error.' : err.message }) // same {detail} shape the frontend reads
 })
 
-await connectDB().catch((e) => {
-  console.error(`\nCould not connect to MongoDB\n${e.message}\nStart MongoDB or fix MONGO_URI in backend/.env\n`)
-  process.exit(1)
-})
-await failStale()
-app.listen(config.port, () => console.log(`API on http://127.0.0.1:${config.port}  (MongoDB: ${mongoose.connection.name})`))
+export default app
+
+if (!process.env.VERCEL) {
+  await connectDB().catch((e) => {
+    console.error(`\nCould not connect to MongoDB\n${e.message}\nStart MongoDB or fix MONGO_URI in backend/.env\n`)
+    process.exit(1)
+  })
+  await failStale()
+  app.listen(config.port, () => console.log(`API on http://127.0.0.1:${config.port}  (MongoDB: ${mongoose.connection.name})`))
+}
