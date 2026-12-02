@@ -9,6 +9,25 @@ import { Job } from './models.js'
 
 const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'python', 'engine_bridge.py')
 
+// Find a working Python once (PYTHON_BIN first, then common names) and reuse it.
+let pythonPromise = null
+function probe(bin) {
+  return new Promise((resolve) => {
+    const c = spawn(bin, ['--version'])
+    c.on('error', () => resolve(false))
+    c.on('close', (code) => resolve(code === 0))
+  })
+}
+export function resolvePython() {
+  pythonPromise ??= (async () => {
+    for (const bin of [...new Set([config.pythonBin, 'python3', 'python', 'py'])]) if (await probe(bin)) return bin
+    pythonPromise = null // retry on next call
+    throw new Error(`Python was not found (tried ${config.pythonBin}, python3, python, py). ` +
+      (process.env.VERCEL ? 'Vercel functions cannot run Python - host the backend where Python is installed.' : 'Install Python or set PYTHON_BIN.'))
+  })()
+  return pythonPromise
+}
+
 // The engine keeps module-level state, so jobs run one at a time.
 const queue = []
 let running = false
@@ -47,8 +66,10 @@ export function submit(jobId, folder, mode, args, env = {}) {
     const argsFile = path.join(folder, '.job.json')
     await fs.writeFile(argsFile, JSON.stringify({ folder, ...args }))
 
-    const code = await new Promise((resolve) => {
-      const child = spawn(config.pythonBin, [BRIDGE, mode, argsFile], {
+    let py = ''
+    try { py = await resolvePython() } catch (e) { lastError = e.message }
+    const code = !py ? -1 : await new Promise((resolve) => {
+      const child = spawn(py, [BRIDGE, mode, argsFile], {
         env: { ...process.env, ...env, ENGINE_PATH: config.enginePath, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
         cwd: path.dirname(config.enginePath),
       })
@@ -58,7 +79,7 @@ export function submit(jobId, folder, mode, args, env = {}) {
         if (l.startsWith('ERROR: ')) lastError = l.slice(7)
         else buffer.push(l)
       })
-      child.on('error', (e) => { lastError = `Could not start Python (${config.pythonBin}): ${e.message}`; resolve(-1) })
+      child.on('error', (e) => { lastError = `Could not start Python (${py}): ${e.message}`; resolve(-1) })
       child.on('close', resolve)
     })
 
@@ -79,11 +100,12 @@ const EXCEL_TO_JSON = path.join(path.dirname(BRIDGE), 'excel_to_json.py')
 export async function excelToJson(xlsx) {
   const folder = await fs.mkdtemp(path.join(config.workspace, 'json-'))
   try {
+    const py = await resolvePython()
     const { err, code } = await new Promise((resolve) => {
       let err = ''
-      const child = spawn(config.pythonBin, [EXCEL_TO_JSON, xlsx, folder], { env: { ...process.env, PYTHONIOENCODING: 'utf-8' } })
+      const child = spawn(py, [EXCEL_TO_JSON, xlsx, folder], { env: { ...process.env, PYTHONIOENCODING: 'utf-8' } })
       child.stderr.on('data', (d) => (err += d))
-      child.on('error', (e) => resolve({ err: `Could not start Python (${config.pythonBin}): ${e.message}`, code: -1 }))
+      child.on('error', (e) => resolve({ err: `Could not start Python (${py}): ${e.message}`, code: -1 }))
       child.on('close', (code) => resolve({ err, code }))
     })
     if (code !== 0) throw new Error(err.trim().split(/\r?\n/).pop() || `exit code ${code}`)
@@ -99,12 +121,14 @@ export async function checkEngine() {
   const folder = await fs.mkdtemp(path.join(config.workspace, 'check-'))
   const argsFile = path.join(folder, 'a.json')
   await fs.writeFile(argsFile, '{}')
+  let py
+  try { py = await resolvePython() } catch (e) { await fs.rm(folder, { recursive: true, force: true }); return { available: false, detail: e.message } }
   return new Promise((resolve) => {
     let out = '', err = ''
-    const child = spawn(config.pythonBin, [BRIDGE, 'check', argsFile], { env: { ...process.env, ENGINE_PATH: config.enginePath, PYTHONIOENCODING: 'utf-8' } })
+    const child = spawn(py, [BRIDGE, 'check', argsFile], { env: { ...process.env, ENGINE_PATH: config.enginePath, PYTHONIOENCODING: 'utf-8' } })
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (err += d))
-    child.on('error', (e) => resolve({ available: false, detail: `Could not start Python (${config.pythonBin}): ${e.message}` }))
+    child.on('error', (e) => resolve({ available: false, detail: `Could not start Python (${py}): ${e.message}` }))
     child.on('close', async (code) => {
       await fs.rm(folder, { recursive: true, force: true })
       resolve(code === 0 ? { available: true, detail: out.trim() } : { available: false, detail: err.replace(/^ERROR: /, '').trim() })
