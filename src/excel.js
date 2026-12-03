@@ -31,13 +31,14 @@ export async function parseWorkbook(file, displayName) {
   if (!ws) throw new Error(`Workbook has no '${SHEET}' sheet (found: ${wb.worksheets.slice(0, 8).map((s) => s.name).join(', ')}...)`)
 
   const cell = (r, c, d = null) => clean(ws.getRow(r + 2).getCell(c + 1).value) ?? d
-  const group = (title, items) => ({ title, items: items.map(([label, c, unit]) => ({ label, value: cell(0, c), unit: unit ?? null })) })
+  const group = (title, items) => ({ title, items: items.map(([label, c, unit]) => ({ label, value: cell(0, c), unit: unit ?? null, r: 0, c })) })
   const matrix = (title, count, rows) => {
     count = Number(count) || 0
     return {
       title, count,
       rows: rows.map((r) => ({
         label: String(cell(r, 0, `Row ${r}`)),
+        r,
         values: Array.from({ length: count }, (_, i) => cell(r, i + 1)),
       })),
     }
@@ -63,7 +64,7 @@ export async function parseWorkbook(file, displayName) {
       {
         title: 'Corrosion (design)',
         items: [['Consider corrosion', 185], ['Method', 186], ['Resistivity', 187], ['Design life', 188], ['Zinc coating', 189], ['Custom loss', 190]]
-          .map(([label, r]) => ({ label, value: cell(r, 1), unit: null })),
+          .map(([label, r]) => ({ label, value: cell(r, 1), unit: null, r, c: 1 })),
       },
     ],
     tables: [
@@ -77,4 +78,96 @@ export async function parseWorkbook(file, displayName) {
   }
   cache.set(file, { mtime: mtimeMs, data })
   return data
+}
+
+// Builds a NEW single-sheet workbook with exactly the key values shown in the UI (edits applied).
+// The uploaded workbook is only read, never modified.
+const num = (v) => (typeof v === 'string' && /^\s*-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(v) && !/^\s*-?0\d/.test(v) ? Number(v) : v)
+
+export async function buildInputsXlsx(data, edits) {
+  const ov = new Map(edits.map((e) => [`${e.r},${e.c}`, e.value === null ? null : num(e.value)]))
+  const val = (r, c, orig) => (ov.has(`${r},${c}`) ? ov.get(`${r},${c}`) : orig)
+  const changed = (r, c) => ov.has(`${r},${c}`)
+
+  const NAVY = 'FF1F3A5F', BAND = 'FFDCE6F2', ZEBRA = 'FFF5F8FC', EDIT = 'FFFFF2CC', LINE = 'FFB8C4D6'
+  const border = { top: { style: 'thin', color: { argb: LINE } }, left: { style: 'thin', color: { argb: LINE } }, bottom: { style: 'thin', color: { argb: LINE } }, right: { style: 'thin', color: { argb: LINE } } }
+  const fill = (argb) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } })
+
+  const wb = new ExcelJS.Workbook()
+  const ws = wb.addWorksheet('Inputs', { views: [{ showGridLines: false }] })
+  const ncols = Math.max(3, ...data.tables.map((t) => t.count + 1))
+  ws.getColumn(1).width = 40
+  for (let c = 2; c <= ncols; c++) ws.getColumn(c).width = 16
+
+  // Title
+  ws.mergeCells(1, 1, 1, ncols)
+  const title = ws.getCell(1, 1)
+  title.value = `Workbook inputs${data.summary.project ? ` — ${data.summary.project}` : ''}`
+  title.font = { bold: true, size: 16, color: { argb: 'FFFFFFFF' } }
+  title.fill = fill(NAVY)
+  title.alignment = { vertical: 'middle', indent: 1 }
+  ws.getRow(1).height = 30
+  ws.addRow([`Source: ${data.file}   ·   Highlighted cells were changed in the app`]).font = { italic: true, size: 9, color: { argb: 'FF667085' } }
+  ws.addRow([])
+
+  const bandRow = (text) => {
+    const row = ws.addRow([text])
+    ws.mergeCells(row.number, 1, row.number, ncols)
+    row.height = 20
+    const c = row.getCell(1)
+    c.font = { bold: true, size: 12, color: { argb: NAVY } }
+    c.fill = fill(BAND)
+    c.alignment = { vertical: 'middle', indent: 1 }
+  }
+  const headerRow = (values) => {
+    const row = ws.addRow(values)
+    values.forEach((_, i) => {
+      const c = row.getCell(i + 1)
+      c.font = { bold: true, color: { argb: 'FFFFFFFF' } }
+      c.fill = fill(NAVY)
+      c.border = border
+      c.alignment = { horizontal: i === 0 ? 'left' : 'center', vertical: 'middle' }
+    })
+    return row
+  }
+  const styleCell = (cell, { zebra, edited, right }) => {
+    cell.border = border
+    if (zebra) cell.fill = fill(ZEBRA)
+    if (edited) { cell.fill = fill(EDIT); cell.font = { bold: true } }
+    if (right) cell.alignment = { horizontal: 'right' }
+    if (typeof cell.value === 'number') cell.numFmt = Number.isInteger(cell.value) ? '#,##0' : '#,##0.######'
+  }
+
+  // Key-value sections: Parameter | Value | Unit
+  for (const sec of data.sections) {
+    bandRow(sec.title)
+    headerRow(['Parameter', 'Value', 'Unit'])
+    sec.items.forEach((it, i) => {
+      const v = val(it.r, it.c, it.value)
+      const row = ws.addRow([it.label, v ?? '', it.unit ?? ''])
+      const z = i % 2 === 1
+      styleCell(row.getCell(1), { zebra: z })
+      styleCell(row.getCell(2), { zebra: z, edited: changed(it.r, it.c), right: true })
+      styleCell(row.getCell(3), { zebra: z })
+      row.getCell(3).font = { color: { argb: 'FF667085' } }
+    })
+    ws.addRow([])
+  }
+
+  // Matrix tables: label | 1..n
+  for (const t of data.tables) {
+    bandRow(t.title)
+    headerRow(['', ...Array.from({ length: t.count }, (_, i) => `${i + 1}`)])
+    t.rows.forEach((r, i) => {
+      const row = ws.addRow([r.label, ...r.values.map((v, j) => val(r.r, j + 1, v) ?? '')])
+      const z = i % 2 === 1
+      styleCell(row.getCell(1), { zebra: z })
+      r.values.forEach((_, j) => styleCell(row.getCell(j + 2), { zebra: z, edited: changed(r.r, j + 1), right: true }))
+    })
+    ws.addRow([])
+  }
+
+  ws.views = [{ showGridLines: false, state: 'frozen', ySplit: 1 }]
+  ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+  return Buffer.from(await wb.xlsx.writeBuffer())
 }

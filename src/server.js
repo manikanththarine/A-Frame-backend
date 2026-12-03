@@ -9,15 +9,15 @@ import multer from 'multer'
 import { auth, HttpError, requireUser } from './auth.js'
 import { config } from './config.js'
 import connectDB from './config/db.js'
-import { parseWorkbook } from './excel.js'
-import { checkEngine, createJob, excelToJson, failStale, listFiles, RUN_ID_RE, submit } from './jobs.js'
+import { parseWorkbook, buildInputsXlsx } from './excel.js'
+import { checkEngine, createJob, failStale, listFiles, RUN_ID_RE, submit } from './jobs.js'
 import { Job, Upload } from './models.js'
 import { spileLogin, testToken } from './spile.js'
 
 const app = express()
 // '*' (the default) allows any origin; otherwise CORS_ORIGINS is a comma-separated allow-list.
 app.use(cors({ origin: config.corsOrigins.includes('*') ? true : config.corsOrigins }))
-app.use(express.json({ limit: '100kb' }))
+app.use(express.json({ limit: '2mb' }))
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 5 } })
 
@@ -62,11 +62,18 @@ async function parsed(id, user) {
   catch (e) { throw new HttpError(422, `Could not read the workbook: ${e.message}`) }
 }
 
-app.get('/api/excel/:id/json', async (req, res) => {
-  const { file } = await excelFile(req.params.id, req.user)
-  let out
-  try { out = await excelToJson(file) } catch (e) { throw new HttpError(422, `Could not generate the JSON: ${e.message}`) }
-  res.attachment(out.name).type('application/json').send(out.json)
+// Export the key values shown in the UI (with the user's edits) as a NEW one-sheet workbook. Nothing is stored or modified.
+app.post('/api/excel/:id/export', async (req, res) => {
+  const edits = req.body?.edits ?? []
+  if (!Array.isArray(edits) || edits.length > 5000) throw new HttpError(400, 'Bad edits.')
+  for (const e of edits) {
+    if (!Number.isInteger(e?.r) || !Number.isInteger(e?.c) || !(e.value === null || ['string', 'number'].includes(typeof e.value)))
+      throw new HttpError(400, 'Bad edit.')
+  }
+  const data = await parsed(req.params.id, req.user)
+  const buf = await buildInputsXlsx(data, edits)
+  const base = path.basename(data.file, path.extname(data.file))
+  res.attachment(`${base}_inputs.xlsx`).type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buf)
 })
 app.get('/api/excel/default', async (req, res) => res.json(await parsed('default', req.user)))
 app.get('/api/excel/:id', async (req, res) => res.json(await parsed(req.params.id, req.user)))
