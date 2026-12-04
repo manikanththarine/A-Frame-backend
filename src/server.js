@@ -11,7 +11,7 @@ import { config } from './config.js'
 import connectDB from './config/db.js'
 import { parseWorkbook, buildInputsXlsx } from './excel.js'
 import { checkEngine, createJob, failStale, listFiles, RUN_ID_RE, submit } from './jobs.js'
-import { Job, Upload } from './models.js'
+import { Job, ProjectInput, Upload, User } from './models.js'
 import { spileLogin, testToken } from './spile.js'
 
 const app = express()
@@ -93,6 +93,50 @@ app.post('/api/excel/upload', upload.single('file'), async (req, res) => {
     await fs.rm(file, { force: true })
     throw new HttpError(422, `Could not read the workbook: ${e.message}`)
   }
+})
+
+// ------------------------------------------------------------ project inputs (saved to MongoDB)
+function projectBody(b) {
+  const data = b?.data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new HttpError(400, 'data must be an object.')
+  const name = String(b.name ?? data.report?.projectName ?? '').trim().slice(0, 200)
+  return { name, data }
+}
+const projectId = (id) => { if (!mongoose.isValidObjectId(id)) throw new HttpError(400, 'Bad id.'); return id }
+const projectOut = (p) => ({ id: p._id, name: p.name, owner: p.owner, data: p.data, created: p.createdAt, updated: p.updatedAt })
+
+// Projects are personal: a user only sees their own. manager / admin / owner (or ADMIN_EMAILS) see all.
+const SEE_ALL = ['manager', 'admin', 'owner']
+async function seesAll(email) {
+  if (config.adminEmails.includes(email)) return true
+  const u = await User.findOne({ email }, 'role').lean()
+  return SEE_ALL.includes(u?.role)
+}
+// Mongo filter limiting a query to what this user may access.
+const scope = async (req, extra = {}) => ((await seesAll(req.user)) ? extra : { ...extra, owner: req.user })
+
+app.get('/api/project-inputs', async (req, res) => {
+  const rows = await ProjectInput.find(await scope(req), 'name owner updatedAt').sort({ updatedAt: -1 }).limit(500).lean()
+  res.json(rows.map((p) => ({ id: p._id, name: p.name, owner: p.owner, mine: p.owner === req.user, updated: p.updatedAt })))
+})
+app.post('/api/project-inputs', async (req, res) => {
+  const p = await ProjectInput.create({ owner: req.user, ...projectBody(req.body) })
+  res.status(201).json(projectOut(p))
+})
+app.get('/api/project-inputs/:id', async (req, res) => {
+  const p = await ProjectInput.findOne(await scope(req, { _id: projectId(req.params.id) })).lean()
+  if (!p) throw new HttpError(404, 'Not found.')
+  res.json(projectOut(p))
+})
+app.put('/api/project-inputs/:id', async (req, res) => {
+  const p = await ProjectInput.findOneAndUpdate(await scope(req, { _id: projectId(req.params.id) }), projectBody(req.body), { new: true }).lean()
+  if (!p) throw new HttpError(404, 'Not found.')
+  res.json(projectOut(p))
+})
+app.delete('/api/project-inputs/:id', async (req, res) => {
+  const r = await ProjectInput.deleteOne(await scope(req, { _id: projectId(req.params.id) }))
+  if (!r.deletedCount) throw new HttpError(404, 'Not found.')
+  res.json({ ok: true })
 })
 
 // ------------------------------------------------------------ spile+ token
